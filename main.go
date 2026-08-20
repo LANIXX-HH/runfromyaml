@@ -60,8 +60,18 @@ func main() {
 		}
 	}
 
-	// Handle different modes
+	// Running the commands from the YAML file is independent of the other
+	// modes below - e.g. --rest used to (and still should) execute the local
+	// commands.yaml on startup and then additionally start the REST server.
 	var err error
+	if !cfg.NoFile {
+		if err = handleFileExecution(cfg); err != nil {
+			errorHandler.Handle(err)
+			os.Exit(1)
+		}
+	}
+
+	// Handle the remaining, mutually exclusive interaction modes
 	switch {
 	case cfg.AI:
 		err = handleAIMode(cfg)
@@ -71,9 +81,7 @@ func main() {
 		err = handleRestMode(cfg)
 	case cfg.MCP:
 		err = handleMCPMode(cfg)
-	case !cfg.NoFile:
-		err = handleFileExecution(cfg)
-	default:
+	case cfg.NoFile:
 		err = errors.New(errors.ErrorTypeConfig, "No execution mode specified. Use --help for usage information")
 	}
 

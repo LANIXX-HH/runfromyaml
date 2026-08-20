@@ -97,6 +97,7 @@ type CommandConfig struct {
 	Level       LogLevel
 	Output      OutputType
 	Description string
+	Debug       bool
 	WaitGroup   *sync.WaitGroup
 }
 
@@ -112,6 +113,7 @@ func NewCommandExecutor(config CommandConfig) *CommandExecutor {
 
 // Execute runs the command based on its type
 func (e *CommandExecutor) Execute(cmd *Command) error {
+	e.expandEnv(cmd)
 	switch cmd.Type {
 	case CommandTypeExec:
 		return e.executeExecCommand(cmd)
@@ -130,29 +132,78 @@ func (e *CommandExecutor) Execute(cmd *Command) error {
 	}
 }
 
+func (e *CommandExecutor) expandEnv(cmd *Command) {
+	if expand, ok := cmd.Options["expandenv"].(bool); !ok || !expand {
+		return
+	}
+
+	for i, value := range cmd.Values {
+		cmd.Values[i] = os.ExpandEnv(value)
+	}
+
+	for key, value := range cmd.Options {
+		// confdata is expanded via GoTemplate in handleConfigCommand instead
+		if key == "confdata" {
+			continue
+		}
+		cmd.Options[key] = e.expandValue(value)
+	}
+
+	if e.config.Debug {
+		functions.PrintSwitch(color.FgHiBlack, "debug", string(e.config.Output), "# environment variables are expanded")
+	}
+}
+
+func (e *CommandExecutor) expandValue(value interface{}) interface{} {
+	switch v := value.(type) {
+	case string:
+		return os.ExpandEnv(v)
+	case []interface{}:
+		newSlice := make([]interface{}, len(v))
+		for i, item := range v {
+			newSlice[i] = e.expandValue(item)
+		}
+		return newSlice
+	case map[interface{}]interface{}:
+		newMap := make(map[interface{}]interface{})
+		for key, val := range v {
+			newMap[key] = e.expandValue(val)
+		}
+		return newMap
+	default:
+		return v
+	}
+}
+
+func (e *CommandExecutor) executeCommand(cmd *Command, initialArgs []string) error {
+	if len(cmd.Values) == 0 {
+		return nil
+	}
+	cmds := splitCommands(cmd.Values)
+	for _, cmdStr := range cmds {
+		cmdStr = strings.TrimSpace(cmdStr)
+		if cmdStr == "" {
+			continue
+		}
+		cmdArgs := strings.Fields(cmdStr)
+		if len(cmdArgs) == 0 {
+			continue
+		}
+		fullArgs := append(initialArgs, cmdArgs...)
+		if err := e.runCommand(fullArgs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (e *CommandExecutor) executeExecCommand(cmd *Command) error {
 	// Handle empty values gracefully
 	if len(cmd.Values) == 0 {
 		functions.PrintSwitch(color.FgYellow, string(e.config.Level), string(e.config.Output), "# exec command with empty values - skipping execution")
 		return nil
 	}
-
-	cmds := splitCommands(cmd.Values)
-	for _, cmdStr := range cmds {
-		cmdStr = strings.TrimSpace(cmdStr)
-		if cmdStr == "" {
-			continue // Skip empty commands
-		}
-		cmdStr = os.ExpandEnv(cmdStr)
-		cmdArgs := strings.Fields(cmdStr)
-		if len(cmdArgs) == 0 {
-			continue // Skip if no arguments after expansion
-		}
-		if err := e.runCommand(cmdArgs); err != nil {
-			return err
-		}
-	}
-	return nil
+	return e.executeCommand(cmd, nil)
 }
 
 func (e *CommandExecutor) executeShellCommand(cmd *Command) error {
@@ -181,26 +232,24 @@ func (e *CommandExecutor) executeShellCommand(cmd *Command) error {
 }
 
 func (e *CommandExecutor) executeDockerCommand(cmd *Command) error {
-	args := e.buildDockerArgs(cmd)
-
 	// If values are empty, we can't execute docker commands as they require commands to run
 	if len(cmd.Values) == 0 {
 		functions.PrintSwitch(color.FgYellow, string(e.config.Level), string(e.config.Output), "# docker command with empty values - skipping execution (docker commands require commands to execute)")
 		return nil
 	}
+	args := e.buildDockerArgs(cmd)
 
+	// docker run/exec wraps the command in `sh -c`, which requires the entire
+	// command to be passed as a single argument - splitting it into separate
+	// argv entries (like executeCommand does) makes sh silently drop everything
+	// after the first word.
 	cmds := splitCommands(cmd.Values)
 	for _, cmdStr := range cmds {
 		cmdStr = strings.TrimSpace(cmdStr)
 		if cmdStr == "" {
-			continue // Skip empty commands
+			continue
 		}
-		cmdStr = os.ExpandEnv(cmdStr)
-		cmdArgs := strings.Fields(cmdStr)
-		if len(cmdArgs) == 0 {
-			continue // Skip if no arguments after expansion
-		}
-		fullArgs := append(args, cmdArgs...)
+		fullArgs := append(append([]string{}, args...), cmdStr)
 		if err := e.runCommand(fullArgs); err != nil {
 			return err
 		}
@@ -224,7 +273,6 @@ func (e *CommandExecutor) executeDockerComposeCommand(cmd *Command) error {
 		if cmdStr == "" {
 			continue // Skip empty commands
 		}
-		cmdStr = os.ExpandEnv(cmdStr)
 		cmdArgs := strings.Fields(cmdStr)
 		if len(cmdArgs) == 0 {
 			continue // Skip if no arguments after expansion
@@ -243,25 +291,8 @@ func (e *CommandExecutor) executeSSHCommand(cmd *Command) error {
 		functions.PrintSwitch(color.FgYellow, string(e.config.Level), string(e.config.Output), "# ssh command with empty values - skipping execution")
 		return nil
 	}
-
 	args := e.buildSSHArgs(cmd)
-	cmds := splitCommands(cmd.Values)
-	for _, cmdStr := range cmds {
-		cmdStr = strings.TrimSpace(cmdStr)
-		if cmdStr == "" {
-			continue // Skip empty commands
-		}
-		cmdStr = os.ExpandEnv(cmdStr)
-		cmdArgs := strings.Fields(cmdStr)
-		if len(cmdArgs) == 0 {
-			continue // Skip if no arguments after expansion
-		}
-		fullArgs := append(args, cmdArgs...)
-		if err := e.runCommand(fullArgs); err != nil {
-			return err
-		}
-	}
-	return nil
+	return e.executeCommand(cmd, args)
 }
 
 func (e *CommandExecutor) buildDockerArgs(cmd *Command) []string {
@@ -274,23 +305,13 @@ func (e *CommandExecutor) buildDockerArgs(cmd *Command) []string {
 }
 
 func (e *CommandExecutor) buildDockerComposeArgs(cmd *Command) []string {
-	args := []string{"docker", "compose"}
-
-	// Check if environment expansion is enabled
-	expandenv := false
-	if expandenvOpt, exists := cmd.Options["expandenv"]; exists {
-		expandenv = expandenvOpt.(bool)
-	}
+	args := []string{"docker-compose"}
 
 	// Handle dcoptions
 	if opts, exists := cmd.Options["dcoptions"]; exists {
 		if optsSlice, ok := opts.([]interface{}); ok {
 			for _, opt := range optsSlice {
 				if strOpt, ok := opt.(string); ok {
-					if expandenv {
-						strOpt = os.ExpandEnv(strOpt)
-					}
-					// Split the option into separate arguments
 					optArgs := strings.Fields(strOpt)
 					args = append(args, optArgs...)
 				}
@@ -301,9 +322,6 @@ func (e *CommandExecutor) buildDockerComposeArgs(cmd *Command) []string {
 	// Add command
 	if cmd, exists := cmd.Options["command"]; exists {
 		if cmdStr, ok := cmd.(string); ok {
-			if expandenv {
-				cmdStr = os.ExpandEnv(cmdStr)
-			}
 			args = append(args, cmdStr)
 		}
 	}
@@ -313,10 +331,6 @@ func (e *CommandExecutor) buildDockerComposeArgs(cmd *Command) []string {
 		if optsSlice, ok := opts.([]interface{}); ok {
 			for _, opt := range optsSlice {
 				if strOpt, ok := opt.(string); ok {
-					if expandenv {
-						strOpt = os.ExpandEnv(strOpt)
-					}
-					// Split the option into separate arguments
 					optArgs := strings.Fields(strOpt)
 					args = append(args, optArgs...)
 				}
@@ -327,9 +341,6 @@ func (e *CommandExecutor) buildDockerComposeArgs(cmd *Command) []string {
 	// Add service if it exists
 	if service, exists := cmd.Options["service"]; exists {
 		if serviceStr, ok := service.(string); ok && serviceStr != "" {
-			if expandenv {
-				serviceStr = os.ExpandEnv(serviceStr)
-			}
 			args = append(args, serviceStr)
 		}
 	}
@@ -342,13 +353,6 @@ func (e *CommandExecutor) buildSSHArgs(cmd *Command) []string {
 	host := cmd.Options["host"].(string)
 	port := cmd.Options["port"].(int)
 
-	if expandenv, exists := cmd.Options["expandenv"]; exists {
-		if expandenv.(bool) {
-			user = os.ExpandEnv(user)
-			host = os.ExpandEnv(host)
-		}
-	}
-
 	args := []string{"ssh", "-p", strconv.Itoa(port), "-l", user, host}
 
 	// Handle SSH options
@@ -356,10 +360,6 @@ func (e *CommandExecutor) buildSSHArgs(cmd *Command) []string {
 		if optsSlice, ok := opts.([]interface{}); ok {
 			for _, opt := range optsSlice {
 				if strOpt, ok := opt.(string); ok {
-					// Apply expandenv to SSH options if enabled
-					if expandenv, exists := cmd.Options["expandenv"]; exists && expandenv.(bool) {
-						strOpt = os.ExpandEnv(strOpt)
-					}
 					args = append(args, strOpt)
 				}
 			}
@@ -372,32 +372,21 @@ func (e *CommandExecutor) buildSSHArgs(cmd *Command) []string {
 func (e *CommandExecutor) handleConfigCommand(cmd *Command) error {
 	var confdata, confdest string
 	var confperm os.FileMode
-	expandenv := false
-
-	if expandenvOpt, exists := cmd.Options["expandenv"]; exists {
-		expandenv = expandenvOpt.(bool)
-	}
 
 	if data := cmd.Options["confdata"]; data != nil {
 		confdata = data.(string)
-		if expandenv {
-			confdata = functions.GoTemplate(e.config.Env.variables, confdata)
-		}
-	}
-
-	// Only add description if confdata is not empty
-	if confdata != "" {
-		confdata = cmd.Description + confdata
 	}
 
 	if dest := cmd.Options["confdest"]; dest != nil {
 		confdest = dest.(string)
-		if expandenv {
-			confdest = os.ExpandEnv(confdest)
-		}
 	}
+
 	if perm := cmd.Options["confperm"]; perm != nil {
 		confperm = os.FileMode(int(perm.(int)))
+	}
+
+	if expand, ok := cmd.Options["expandenv"].(bool); ok && expand && confdata != "" {
+		confdata = functions.GoTemplate(e.config.Env.GetVariables(), confdata)
 	}
 
 	// Handle empty config gracefully
@@ -449,14 +438,47 @@ func (e *CommandExecutor) runCommand(cmd []string) error {
 }
 
 func splitCommands(cmd []string) []string {
-	return strings.Split(strings.Join(cmd, " "), ";")
+	var result []string
+	var current string
+	inQuote := false
+	inDoubleQuote := false
+	for _, part := range cmd {
+		for _, char := range part {
+			switch char {
+			case '"':
+				if !inQuote {
+					inDoubleQuote = !inDoubleQuote
+				}
+			case '\'':
+				if !inDoubleQuote {
+					inQuote = !inQuote
+				}
+			case ';':
+				if !inQuote && !inDoubleQuote {
+					result = append(result, current)
+					current = ""
+					continue
+				}
+			}
+			current += string(char)
+		}
+		current += " "
+	}
+	result = append(result, strings.TrimSpace(current))
+	return result
+}
+
+// YAMLConfig represents the structure of the YAML file
+type YAMLConfig struct {
+	Logging []map[string]string      `yaml:"logging"`
+	Env     []map[string]string      `yaml:"env"`
+	Cmd     []map[string]interface{} `yaml:"cmd"`
 }
 
 // Runfromyaml executes commands from YAML file
-// Runfromyaml processes and executes commands from YAML data
 func Runfromyaml(yamlFile []byte, debug bool) error {
-	var yamlDocument map[interface{}]interface{}
-	if err := yaml.Unmarshal(yamlFile, &yamlDocument); err != nil {
+	var config YAMLConfig
+	if err := yaml.Unmarshal(yamlFile, &config); err != nil {
 		return fmt.Errorf("failed to parse YAML: %w", err)
 	}
 
@@ -465,52 +487,76 @@ func Runfromyaml(yamlFile []byte, debug bool) error {
 		return fmt.Errorf("failed to create environment instance")
 	}
 
-	parseEnvironmentVariables(yamlDocument, env)
-	outputType, outputLevel := parseLoggingSettings(yamlDocument)
+	if debug {
+		functions.PrintSwitch(color.FgRed, "debug", "stdout", "env block: ", config.Env)
+	}
+
+	parseEnvironmentVariables(config, env)
+
+	if debug {
+		for _, envVar := range config.Env {
+			functions.PrintSwitch(color.FgRed, "debug", "stdout", envVar["key"]+"="+envVar["value"])
+		}
+	}
+
+	outputType, outputLevel := parseLoggingSettings(config)
 
 	executor := NewCommandExecutor(CommandConfig{
 		Env:       env,
 		Level:     LogLevel(outputLevel),
 		Output:    OutputType(outputType),
+		Debug:     debug,
 		WaitGroup: &sync.WaitGroup{},
 	})
 
 	// Process commands
-	if cmdBlocks, ok := yamlDocument["cmd"].([]interface{}); ok {
-		for i, cmdBlock := range cmdBlocks {
-			if cmdMap, ok := cmdBlock.(map[interface{}]interface{}); ok {
-				// Validate required fields
-				cmdType, ok := cmdMap["type"].(string)
-				if !ok {
-					return fmt.Errorf("command block %d: missing or invalid 'type' field", i+1)
-				}
+	for i, cmdBlock := range config.Cmd {
+		if debug {
+			functions.PrintSwitch(color.FgHiBlue, "debug", outputType, fmt.Sprintf("\n# %d", i+1))
+		}
 
-				cmd := &Command{
-					Type:        CommandType(cmdType),
-					Description: functions.EvaluateDescription(cmdMap),
-					Values:      functions.ExtractAndExpand(cmdMap, "values"),
-					Options:     make(map[string]interface{}),
-					Env:         env,
-				}
+		// Validate required fields
+		cmdType, ok := cmdBlock["type"].(string)
+		if !ok {
+			return fmt.Errorf("command block %d: missing or invalid 'type' field", i+1)
+		}
 
-				// Copy all options from the YAML block
-				for k, v := range cmdMap {
-					if k != "type" && k != "values" {
-						cmd.Options[k.(string)] = v
-					}
-				}
+		// Convert map[string]interface{} to map[interface{}]interface{} for function calls
+		genericCmdBlock := make(map[interface{}]interface{})
+		for k, v := range cmdBlock {
+			genericCmdBlock[k] = v
+		}
 
-				// Validate command before execution
-				if err := validateCommand(cmd); err != nil {
-					return fmt.Errorf("command block %d validation failed: %w", i+1, err)
-				}
+		if debug {
+			functions.PrintSwitch(color.FgHiBlue, "debug", outputType, "YAML Block: \n---\n", genericCmdBlock, "\n---\n")
+		}
 
-				if err := executor.Execute(cmd); err != nil {
-					return fmt.Errorf("failed to execute command block %d (%s): %w", i+1, cmdType, err)
-				}
-			} else {
-				return fmt.Errorf("command block %d: invalid format", i+1)
+		cmd := &Command{
+			Type:        CommandType(cmdType),
+			Description: functions.EvaluateDescription(genericCmdBlock),
+			Values:      functions.ExtractAndExpand(genericCmdBlock, "values"),
+			Options:     make(map[string]interface{}),
+			Env:         env,
+		}
+
+		// Copy all options from the YAML block
+		for k, v := range cmdBlock {
+			if k != "type" && k != "values" {
+				cmd.Options[k] = v
 			}
+		}
+
+		// Validate command before execution
+		if err := validateCommand(cmd); err != nil {
+			return fmt.Errorf("command block %d validation failed: %w", i+1, err)
+		}
+
+		if cmd.Description != "" {
+			functions.PrintSwitch(color.FgGreen, outputLevel, outputType, "\n"+cmd.Description)
+		}
+
+		if err := executor.Execute(cmd); err != nil {
+			return fmt.Errorf("failed to execute command block %d (%s): %w", i+1, cmdType, err)
 		}
 	}
 
@@ -658,7 +704,7 @@ func executeAndShowCommand(command, shell string) error {
 	return cmd.Run()
 }
 
-func parseEnvironmentVariables(yamlDocument map[interface{}]interface{}, env *Environment) {
+func parseEnvironmentVariables(config YAMLConfig, env *Environment) {
 	// Parse OS environment variables
 	for _, envVar := range os.Environ() {
 		parts := strings.SplitN(envVar, "=", 2)
@@ -666,32 +712,24 @@ func parseEnvironmentVariables(yamlDocument map[interface{}]interface{}, env *En
 	}
 
 	// Parse YAML environment variables
-	if envVars, ok := yamlDocument["env"].([]interface{}); ok {
-		for _, envVar := range envVars {
-			if envMap, ok := envVar.(map[interface{}]interface{}); ok {
-				if key, ok := envMap["key"].(string); ok {
-					if value, ok := envMap["value"].(string); ok {
-						env.Set(key, value)
-					}
-				}
+	for _, envVar := range config.Env {
+		if key, ok := envVar["key"]; ok {
+			if value, ok := envVar["value"]; ok {
+				env.Set(key, value)
 			}
 		}
 	}
 }
 
-func parseLoggingSettings(yamlDocument map[interface{}]interface{}) (string, string) {
+func parseLoggingSettings(config YAMLConfig) (string, string) {
 	var outputType, outputLevel string
 
-	if logging, ok := yamlDocument["logging"].([]interface{}); ok {
-		for _, logEntry := range logging {
-			if entry, ok := logEntry.(map[interface{}]interface{}); ok {
-				if output, exists := entry["output"]; exists {
-					outputType = output.(string)
-				}
-				if level, exists := entry["level"]; exists {
-					outputLevel = level.(string)
-				}
-			}
+	for _, logEntry := range config.Logging {
+		if output, exists := logEntry["output"]; exists {
+			outputType = output
+		}
+		if level, exists := logEntry["level"]; exists {
+			outputLevel = level
 		}
 	}
 

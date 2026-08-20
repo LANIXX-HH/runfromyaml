@@ -27,6 +27,9 @@ func TestSSHExpandenvOptions(t *testing.T) {
 		},
 	}
 
+	// expandenv is applied centrally in expandEnv() (called from Execute())
+	// before any of the build*Args helpers run.
+	executor.expandEnv(cmdWithExpandenv)
 	args := executor.buildSSHArgs(cmdWithExpandenv)
 
 	// Check if the environment variable was expanded in options
@@ -56,6 +59,7 @@ func TestSSHExpandenvOptions(t *testing.T) {
 		},
 	}
 
+	executor.expandEnv(cmdWithoutExpandenv)
 	argsNoExpand := executor.buildSSHArgs(cmdWithoutExpandenv)
 
 	// Check if the environment variable was NOT expanded
@@ -93,6 +97,7 @@ func TestSSHExpandenvUserHost(t *testing.T) {
 		},
 	}
 
+	executor.expandEnv(cmd)
 	args := executor.buildSSHArgs(cmd)
 
 	// Check if user and host were expanded
