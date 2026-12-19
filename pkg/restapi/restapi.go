@@ -1,6 +1,7 @@
 package restapi
 
 import (
+	"crypto/subtle"
 	"fmt"
 	"io"
 	"net"
@@ -8,8 +9,6 @@ import (
 	"strconv"
 	"time"
 
-	auth "github.com/abbot/go-http-auth"
-	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v2"
 
 	"github.com/lanixx/runfromyaml/pkg/cli"
@@ -35,32 +34,38 @@ type Config struct {
 // Server represents a REST API server
 type Server struct {
 	config Config
-	auth   *auth.BasicAuth
 }
 
 // NewServer creates a new REST API server
 func NewServer(config Config) *Server {
-	server := &Server{
+	return &Server{
 		config: config,
 	}
-
-	if config.Auth {
-		server.auth = auth.NewBasicAuthenticator("", server.secret)
-	}
-
-	return server
 }
 
-// secret is the authentication secret provider
-func (s *Server) secret(user, realm string) string {
-	if user == s.config.User {
-		hash, err := bcrypt.GenerateFromPassword([]byte(s.config.Password), bcrypt.DefaultCost)
-		if err != nil {
-			return ""
-		}
-		return string(hash)
+// checkAuth reports whether the request carries valid basic auth credentials
+func (s *Server) checkAuth(r *http.Request) bool {
+	user, password, ok := r.BasicAuth()
+	if !ok {
+		return false
 	}
-	return ""
+	userOK := subtle.ConstantTimeCompare([]byte(user), []byte(s.config.User)) == 1
+	passOK := subtle.ConstantTimeCompare([]byte(password), []byte(s.config.Password)) == 1
+	return userOK && passOK
+}
+
+// requireAuth wraps a handler with HTTP basic authentication
+func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.checkAuth(r) {
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("WWW-Authenticate", `Basic realm=""`)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte("401 Unauthorized\n"))
+			return
+		}
+		next(w, r)
+	}
 }
 
 // Start starts the REST API server
@@ -69,7 +74,7 @@ func (s *Server) Start() error {
 
 	mux := http.NewServeMux()
 	if s.config.Auth {
-		mux.HandleFunc("/", s.auth.Wrap(s.handleCommandAuth))
+		mux.HandleFunc("/", s.requireAuth(s.handleCommand))
 	} else {
 		mux.HandleFunc("/", s.handleCommand)
 	}
@@ -95,20 +100,6 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = r.Body.Close() }()
 
 	if err := s.processRequest(w, r, body); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-	}
-}
-
-// handleCommandAuth processes authenticated requests
-func (s *Server) handleCommandAuth(w http.ResponseWriter, r *auth.AuthenticatedRequest) {
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		http.Error(w, "Failed to read request body", http.StatusBadRequest)
-		return
-	}
-	defer func() { _ = r.Body.Close() }()
-
-	if err := s.processRequest(w, &r.Request, body); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }

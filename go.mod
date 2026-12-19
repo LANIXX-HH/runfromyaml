@@ -3,7 +3,6 @@ module github.com/lanixx/runfromyaml
 go 1.25.1
 
 require (
-	github.com/abbot/go-http-auth v0.4.0
 	github.com/dchest/uniuri v1.2.0
 	github.com/docker/docker v28.3.2+incompatible
 	github.com/fatih/color v1.18.0
@@ -11,11 +10,7 @@ require (
 	gopkg.in/yaml.v2 v2.4.0
 )
 
-require (
-	golang.org/x/crypto v0.40.0
-	golang.org/x/net v0.41.0 // indirect
-	golang.org/x/sys v0.34.0 // indirect
-)
+require golang.org/x/sys v0.34.0 // indirect
 
 require (
 	github.com/Microsoft/go-winio v0.4.21 // indirect
@@ -44,6 +39,7 @@ require (
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.37.0 // indirect
 	go.opentelemetry.io/otel/metric v1.37.0 // indirect
 	go.opentelemetry.io/otel/trace v1.37.0 // indirect
+	golang.org/x/text v0.27.0 // indirect
 	golang.org/x/time v0.12.0 // indirect
 	gotest.tools/v3 v3.5.2 // indirect
 )

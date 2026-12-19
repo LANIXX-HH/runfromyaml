@@ -6,7 +6,7 @@ echo "Current HOME: $HOME"
 echo ""
 
 echo "=== Running SSH expandenv test ==="
-./runfromyaml --file ssh_expandenv_test.yaml --debug
+./runfromyaml --file examples/tests/ssh_expandenv_test.yaml --debug
 
 echo ""
 echo "=== Test completed ==="
