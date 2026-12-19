@@ -13,7 +13,7 @@ The `expandenv` functionality for SSH blocks in runfromyaml works as follows:
 - Environment variables are NOT expanded and remain as literal strings
 - This applies to both SSH configuration fields and command values
 
-### Test Results from ssh_only_test.yaml
+### Test Results from examples/tests/ssh_expandenv_test.yaml
 
 #### SSH Block with `expandenv: true`
 ```yaml
