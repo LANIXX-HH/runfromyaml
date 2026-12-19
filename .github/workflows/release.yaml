@@ -44,6 +44,6 @@ jobs:
         github_token: ${{ secrets.MY_GITHUB_TOKEN }}
         goos: ${{ matrix.goos }}
         goarch: ${{ matrix.goarch }}
-        goversion: 1.25.1
+        goversion: 1.27.5
         binary_name: runfromyaml
         asset_name: ${{ matrix.asset_name }}
