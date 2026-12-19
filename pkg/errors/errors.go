@@ -120,7 +120,7 @@ func getStackTrace() string {
 
 		// Only include our package functions
 		if strings.Contains(file, "runfromyaml") {
-			stackTrace.WriteString(fmt.Sprintf("  %s:%d %s\n", file, line, fn.Name()))
+			fmt.Fprintf(&stackTrace, "  %s:%d %s\n", file, line, fn.Name())
 		}
 	}
 
