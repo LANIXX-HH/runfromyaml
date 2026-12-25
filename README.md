@@ -128,6 +128,7 @@ The project includes various example configurations:
 - **[examples/docker-compose-environment-expansion.yaml](examples/docker-compose-environment-expansion.yaml)** - Docker Compose with environment variables
 - **[examples/advanced-features.yaml](examples/advanced-features.yaml)** - Advanced feature demonstrations
 - **[examples/aws.yaml](examples/aws.yaml)** - AWS CLI integration example
+- **[examples/waldur/deploy-waldur.yaml](examples/waldur/deploy-waldur.yaml)** - Deploy Waldur on Kubernetes via its Helm chart
 - **[examples/tests/](examples/tests/)** - Comprehensive test examples for various scenarios
 
 ## Full example based on pre-release runfromyaml binary & tooling image setup
